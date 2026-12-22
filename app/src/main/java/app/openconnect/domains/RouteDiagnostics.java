@@ -5,15 +5,17 @@ import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 
-/** Rate-limited decision logs. Called under the routing engine's lock. */
+/** Rate-limited routing and socket diagnostics shared by the VPN workers. */
 final class RouteDiagnostics {
     private static final long WINDOW_MILLIS = 10_000;
 
     private enum Channel {
-        DNS(20), POLICY_FLOW(24), BASE_FLOW(4);
+        DNS(20), POLICY_FLOW(24), BASE_FLOW(4), DNS_FAILURE(12), DIRECT_FAILURE(12);
 
         final int limit;
 
@@ -24,15 +26,21 @@ final class RouteDiagnostics {
 
     private final BooleanSupplier enabled;
     private final Consumer<String> log;
+    private final LongSupplier clock;
     private final int[] used = new int[Channel.values().length];
     private long windowStart;
 
     RouteDiagnostics(BooleanSupplier enabled, Consumer<String> log) {
-        this.enabled = enabled;
-        this.log = log;
+        this(enabled, log, () -> TimeUnit.NANOSECONDS.toMillis(System.nanoTime()));
     }
 
-    private boolean allow(Channel channel, long now) {
+    RouteDiagnostics(BooleanSupplier enabled, Consumer<String> log, LongSupplier clock) {
+        this.enabled = enabled;
+        this.log = log;
+        this.clock = clock;
+    }
+
+    private synchronized boolean allow(Channel channel, long now) {
         if (!enabled.getAsBoolean()) return false;
         if (now - windowStart >= WINDOW_MILLIS) {
             windowStart = now;
@@ -56,6 +64,34 @@ final class RouteDiagnostics {
             log.accept("SPLIT DNS: " + question.name + " type=" + question.type
                     + " " + result + " source=" + (proxied ? "proxy" : "observed-udp"));
         }
+    }
+
+    void dnsFailure(DnsWire.Question question, InetAddress resolver, boolean viaVpn,
+                    String transport, String phase, long elapsed, Exception error) {
+        if (allow(Channel.DNS_FAILURE, clock.getAsLong())) {
+            log.accept("SPLIT DNS failure: " + question.name + " type=" + question.type
+                    + " path=" + (viaVpn ? "VPN" : "DIRECT")
+                    + (resolver == null ? "" : " resolver=[" + resolver.getHostAddress() + "]:53")
+                    + " transport=" + transport + " stage=" + phase
+                    + " elapsed=" + elapsed + "ms error=" + errorText(error));
+        }
+    }
+
+    void directFailure(String protocol, String phase, InetAddress destination, int port, Exception error) {
+        if (allow(Channel.DIRECT_FAILURE, clock.getAsLong())) {
+            log.accept("SPLIT DIRECT failure: " + protocol + " stage=" + phase
+                    + (destination == null ? "" : " destination=[" + destination.getHostAddress() + "]:" + port)
+                    + " error=" + errorText(error));
+        }
+    }
+
+    private static String errorText(Exception error) {
+        String text = error.toString();
+        if (error.getCause() != null) {
+            text += " cause=" + error.getCause();
+        }
+        text = text.replace('\r', ' ').replace('\n', ' ');
+        return text.length() <= 240 ? text : text.substring(0, 240) + "...";
     }
 
     void flow(Packets.View packet, ServerPolicy.Decision decision, long now) {

@@ -28,11 +28,13 @@ package app.openconnect.fragments;
 
 import android.app.Activity;
 import android.app.ListFragment;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import android.os.Bundle;
 import android.preference.PreferenceManager;
 import android.util.Log;
@@ -42,6 +44,7 @@ import android.view.MenuInflater;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.MimeTypeMap;
 import android.widget.AdapterView;
 import android.widget.ListView;
 import android.widget.TextView;
@@ -54,8 +57,23 @@ import app.openconnect.core.VPNConnector;
 import app.openconnect.core.VPNLog;
 import app.openconnect.core.VPNLog.LogArrayAdapter;
 
+import java.io.File;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.Locale;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+
 public class LogFragment extends ListFragment {
 	public static final String TAG = "OConnect";
+	private static final int REQUEST_SAVE_LOG = 1;
+	private static final String STATE_LOG_SNAPSHOT = "log_snapshot";
+	private static final Executor LOG_WRITER = Executors.newSingleThreadExecutor();
+	private File mLogSnapshot;
 
 	private VPNConnector mConn;
 
@@ -73,7 +91,7 @@ public class LogFragment extends ListFragment {
 
     @Override
 	public boolean onOptionsItemSelected(MenuItem item) {
-		if (mConn.service == null) {
+		if (mConn == null || mConn.service == null) {
 			return true;
 		}
 		if(item.getItemId()==R.id.clearlog) {
@@ -81,6 +99,9 @@ public class LogFragment extends ListFragment {
 			return true;
 		} else if(item.getItemId()==R.id.sharelog) {
 			shareLog();
+			return true;
+		} else if (item.getItemId() == R.id.savelog) {
+			saveLog();
 			return true;
 		} else if(item.getItemId()==R.id.cancel) {
 			if (mDisconnected) {
@@ -198,7 +219,21 @@ public class LogFragment extends ListFragment {
 	@Override
 	public void onCreate(Bundle savedInstanceState) {
 		super.onCreate(savedInstanceState);
+		if (savedInstanceState != null) {
+			String snapshot = savedInstanceState.getString(STATE_LOG_SNAPSHOT);
+			if (snapshot != null) {
+				mLogSnapshot = new File(getActivity().getCacheDir(), snapshot);
+			}
+		}
 		setHasOptionsMenu(true);
+	}
+
+	@Override
+	public void onSaveInstanceState(Bundle outState) {
+		super.onSaveInstanceState(outState);
+		if (mLogSnapshot != null) {
+			outState.putString(STATE_LOG_SNAPSHOT, mLogSnapshot.getName());
+		}
 	}
 
     @Override
@@ -245,5 +280,76 @@ public class LogFragment extends ListFragment {
 		intent.putExtra(Intent.EXTRA_SUBJECT, getString(R.string.log_share_subject));
 		intent.putExtra(Intent.EXTRA_TEXT, mConn.service.dumpLog());
 		startActivity(Intent.createChooser(intent, getString(R.string.share_log)));
+	}
+
+	private void saveLog() {
+		if (mLogSnapshot != null) {
+			return;
+		}
+		try {
+			mLogSnapshot = File.createTempFile("oconnect-log-", ".log", mActivity.getCacheDir());
+			Files.write(mLogSnapshot.toPath(), mConn.service.dumpLog().getBytes(StandardCharsets.UTF_8));
+			String timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ROOT));
+			String mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension("log");
+			Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+					.addCategory(Intent.CATEGORY_OPENABLE)
+					.setType(mimeType == null ? "application/octet-stream" : mimeType)
+					.putExtra(Intent.EXTRA_TITLE, "OConnect-Flexible-" + timestamp + ".log");
+			startActivityForResult(intent, REQUEST_SAVE_LOG);
+		} catch (IOException | ActivityNotFoundException | SecurityException error) {
+			deleteSnapshot(mLogSnapshot);
+			mLogSnapshot = null;
+			Log.w(TAG, "Could not prepare log export", error);
+			Toast.makeText(mActivity, R.string.save_log_failed, Toast.LENGTH_LONG).show();
+		}
+	}
+
+	@Override
+	public void onActivityResult(int requestCode, int resultCode, Intent data) {
+		super.onActivityResult(requestCode, resultCode, data);
+		if (requestCode != REQUEST_SAVE_LOG) {
+			return;
+		}
+		File snapshot = mLogSnapshot;
+		mLogSnapshot = null;
+		if (resultCode != Activity.RESULT_OK) {
+			deleteSnapshot(snapshot);
+			return;
+		}
+		Context context = getActivity().getApplicationContext();
+		String saved = getString(R.string.log_saved);
+		String failed = getString(R.string.save_log_failed);
+		Uri destination = data == null ? null : data.getData();
+		LOG_WRITER.execute(() -> {
+			String message = saved;
+			try {
+				if (snapshot == null || destination == null) {
+					throw new IOException("Missing log snapshot or destination");
+				}
+				try (OutputStream output = context.getContentResolver().openOutputStream(destination, "wt")) {
+					if (output == null) {
+						throw new IOException("Could not open log destination");
+					}
+					Files.copy(snapshot.toPath(), output);
+				}
+			} catch (IOException | SecurityException error) {
+				Log.w(TAG, "Could not save log", error);
+				message = failed;
+			} finally {
+				deleteSnapshot(snapshot);
+			}
+			String result = message;
+			context.getMainExecutor().execute(() -> Toast.makeText(context, result, Toast.LENGTH_LONG).show());
+		});
+	}
+
+	private static void deleteSnapshot(File snapshot) {
+		if (snapshot != null) {
+			try {
+				Files.deleteIfExists(snapshot.toPath());
+			} catch (IOException error) {
+				Log.w(TAG, "Could not delete the temporary log snapshot", error);
+			}
+		}
 	}
 }

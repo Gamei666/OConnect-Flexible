@@ -66,6 +66,9 @@
     <string name="reconnect_to">Reconnect to %1$s</string>
     <string name="clear_log">Clear log</string>
     <string name="share_log">Share log</string>
+    <string name="save_log">Save as .log</string>
+    <string name="log_saved">Log saved</string>
+    <string name="save_log_failed">Couldn’t save the log</string>
     <string name="log_share_subject">OConnect Flexible connection log</string>
     <string name="log_empty_title">No connection log yet</string>
     <string name="log_empty_summary">Connect to a VPN to see connection progress and diagnostic details here.</string>

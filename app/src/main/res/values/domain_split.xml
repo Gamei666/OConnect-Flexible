@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="dynamic_split_diagnostics">Dynamic split diagnostics</string>
-    <string name="dynamic_split_diagnostics_summary">Show server policy decisions in Log. Entries can contain matching domain names and destination IP addresses.</string>
+    <string name="dynamic_split_diagnostics_summary">Show routing decisions and details of DNS and direct connection errors in Log. Entries can contain domain names and IP addresses.</string>
     <string name="dynamic_split_title">VPN by domain</string>
     <string name="server_split_title">Server domain rules: automatic</string>
     <string name="server_split_summary">Receives dynamic split include/exclude from ocserv at connection. Server policy takes priority; no local lists are needed.</string>

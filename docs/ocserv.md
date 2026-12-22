@@ -35,6 +35,8 @@ Turn on **Settings → Advanced → Dynamic split diagnostics**, make a new conn
 
 - `DOMAIN: server policy active` confirms that domain rules arrived from ocserv.
 - `SPLIT DNS` records IP addresses learned for matching domains, the policy direction and the TTL. It also reports selected DNS filtering decisions.
-- `SPLIT FLOW` shows the selected path and reason for a new TCP or UDP flow, such as `DIRECT reason=dynamic_exclude` or `VPN reason=dynamic_include`. A selection describes routing. A direct connection error can still appear separately.
+- `SPLIT FLOW` shows the selected path and reason for a new TCP or UDP flow, such as `DIRECT reason=dynamic_exclude` or `VPN reason=dynamic_include`.
+- `SPLIT DNS failure` shows the queried domain, route, resolver, protocol, failed step, and elapsed time.
+- `SPLIT DIRECT failure` shows where a direct TCP or UDP session failed, the socket error, and the destination when it is available.
 
 Entries are rate-limited. Existing flows keep their selected path, so open a new connection when testing a rule. Review domain names and destination IP addresses before sharing the log.

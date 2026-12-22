@@ -79,6 +79,27 @@ public class ProtectedSocksServerTest {
             assertEquals(-1, client.getInputStream().read()); assertEquals(0, protectedTcp.get()); assertEquals(0, protectedUdp.get());
         }
     }
+    @Test public void reportsFailedDirectSocketBindingWithStageAndDestination() throws Exception {
+        BlockingQueue<String> messages = new LinkedBlockingQueue<>();
+        RouteDiagnostics diagnostics = new RouteDiagnostics(() -> true, messages::add);
+        InetAddress destination = InetAddress.getByName("192.0.2.10");
+        try (ProtectedSocksServer server = new ProtectedSocksServer(new ProtectedSocksServer.Protector() {
+                 public void tcp(Socket socket, InetAddress address) throws IOException {
+                     throw new SocketException("Network is unreachable");
+                 }
+                 public void udp(DatagramSocket socket) { }
+             }, ignored -> {}, diagnostics);
+             Socket client = login(server, server.password)) {
+            DataOutputStream request = new DataOutputStream(client.getOutputStream());
+            request.write(new byte[] {5, 1, 0});
+            SocksWire.writeTarget(request, destination, 443);
+            request.flush();
+
+            assertEquals("SPLIT DIRECT failure: TCP stage=protect_or_bind destination=[192.0.2.10]:443"
+                    + " error=java.net.SocketException: Network is unreachable", messages.poll(5, TimeUnit.SECONDS));
+            assertEquals(-1, client.getInputStream().read());
+        }
+    }
     @Test public void ipv6UdpCodecAndFragmentRejection() throws Exception {
         InetAddress ipv6 = InetAddress.getByName("2001:db8::8"); byte[] payload = {8, 9};
         byte[] frame = SocksWire.datagram(ipv6, 443, payload, payload.length);

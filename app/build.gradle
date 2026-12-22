@@ -11,8 +11,8 @@ android {
         applicationId = "app.openconnect.domainsplit"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1137
-        versionName = "1.17.0-flexible.2"
+        versionCode = 1138
+        versionName = "1.17.0-flexible.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures {

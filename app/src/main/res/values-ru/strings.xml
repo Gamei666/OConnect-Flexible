@@ -255,6 +255,9 @@
   <string name="server_address">Адрес сервера</string>
   <string name="server_name">Имя сервера:</string>
   <string name="share_log">Поделиться журналом</string>
+  <string name="save_log">Сохранить в .log</string>
+  <string name="log_saved">Журнал сохранён</string>
+  <string name="save_log_failed">Не удалось сохранить журнал</string>
   <string name="show_password">Показать пароль</string>
   <string name="skip">Пропустить</string>
   <string name="software_token">Программный токен</string>

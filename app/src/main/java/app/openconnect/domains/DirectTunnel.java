@@ -31,8 +31,9 @@ public final class DirectTunnel implements AutoCloseable {
     private boolean nativeStarted;
     private Thread reader;
 
-    public DirectTunnel(VpnService service, File directory, String ipv4, String ipv6,
-                        Consumer<byte[]> response, Consumer<String> log, Runnable fatal) throws Exception {
+    DirectTunnel(VpnService service, File directory, String ipv4, String ipv6,
+                 Consumer<byte[]> response, Consumer<String> log, Runnable fatal,
+                 RouteDiagnostics diagnostics) throws Exception {
         this.response = response; this.log = log; this.fatal = fatal;
         if (ServerPolicy.numeric(ipv4).length != 4 || ServerPolicy.numeric(ipv6).length != 16) throw new IOException("Invalid interface addresses");
         socks = new ProtectedSocksServer(new ProtectedSocksServer.Protector() {
@@ -44,7 +45,7 @@ public final class DirectTunnel implements AutoCloseable {
                 if (!service.protect(socket)) throw new IOException("Cannot protect direct UDP socket");
                 DomainTunnel.uplink(service).bindSocket(socket);
             }
-        }, log);
+        }, log, diagnostics);
         ParcelFileDescriptor r = null, n = null;
         File cfg = null;
         try {

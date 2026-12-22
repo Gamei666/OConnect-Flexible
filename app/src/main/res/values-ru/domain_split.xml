@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="dynamic_split_diagnostics">Диагностика dynamic split</string>
-    <string name="dynamic_split_diagnostics_summary">Показывать решения маршрутизации по правилам сервера в журнале. Записи могут содержать совпавшие домены и IP-адреса назначения.</string>
+    <string name="dynamic_split_diagnostics_summary">Показывать в журнале выбранные маршруты и подробности ошибок DNS и прямых соединений. Записи могут содержать доменные имена и IP-адреса.</string>
     <string name="dynamic_split_title">VPN по доменам</string>
     <string name="server_split_title">Правила сервера: автоматически</string>
     <string name="server_split_summary">Получает dynamic split include/exclude от ocserv при подключении. Правила сервера имеют приоритет. Локальные списки заполнять не нужно.</string>

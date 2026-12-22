@@ -14,6 +14,10 @@
         android:title="@string/clear_log"
         android:titleCondensed="@string/clear"/>
     <item
+        android:id="@+id/savelog"
+        app:showAsAction="never"
+        android:title="@string/save_log"/>
+    <item
         android:id="@+id/sharelog"
         android:icon="@drawable/ic_share_24"
         app:showAsAction="never"

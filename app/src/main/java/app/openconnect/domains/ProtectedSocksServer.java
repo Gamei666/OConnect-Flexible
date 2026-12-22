@@ -37,6 +37,7 @@ public final class ProtectedSocksServer implements AutoCloseable {
     }
     private final Protector protector;
     private final Consumer<String> log;
+    private final RouteDiagnostics diagnostics;
     private final ServerSocket listener;
     private final Semaphore capacity = new Semaphore(64);
     private final Set<Closeable> sockets = Collections.newSetFromMap(new ConcurrentHashMap<>());
@@ -46,7 +47,12 @@ public final class ProtectedSocksServer implements AutoCloseable {
     public final String username = "domainconnect", password;
 
     public ProtectedSocksServer(Protector protector, Consumer<String> log) throws IOException {
+        this(protector, log, null);
+    }
+
+    ProtectedSocksServer(Protector protector, Consumer<String> log, RouteDiagnostics diagnostics) throws IOException {
         this.protector = protector; this.log = log;
+        this.diagnostics = diagnostics;
         byte[] secret = new byte[24]; new SecureRandom().nextBytes(secret); password = Packets.hex(secret);
         listener = new ServerSocket(0, 64, InetAddress.getByName("127.0.0.1"));
         listener.setSoTimeout(1000);
@@ -83,11 +89,13 @@ public final class ProtectedSocksServer implements AutoCloseable {
         while ((n = in.read(buf)) >= 0) { if (n == 0) continue; out.write(buf, 0, n); out.flush(); }
     }
     private void handle(Socket client) {
+        String phase = "socks_handshake";
         try {
             client.setSoTimeout(15000);
             DataInputStream in = new DataInputStream(client.getInputStream());
             DataOutputStream out = new DataOutputStream(client.getOutputStream());
             if (!authenticate(in, out)) return;
+            phase = "socks_request";
             if (in.readUnsignedByte() != 5) return;
             int command = in.readUnsignedByte();
             if (in.readUnsignedByte() != 0) return;
@@ -97,12 +105,27 @@ public final class ProtectedSocksServer implements AutoCloseable {
             else if (command == 3) udp(in, out);
             else reply(out, 7, InetAddress.getByName("127.0.0.1"), 0);
         } catch (Exception e) {
-            if (!stopped && !(e instanceof java.io.EOFException)) log.accept("DIRECT session: " + e.getClass().getSimpleName());
+            sessionFailure("SOCKS", phase, null, e);
         } finally {
             sockets.remove(client); try { client.close(); } catch (IOException ignored) { } capacity.release();
         }
     }
-    private void tcp(Socket client, DataInputStream in, DataOutputStream out, SocksWire.Target target) throws Exception {
+
+    private void sessionFailure(String protocol, String stage, SocksWire.Target target, Exception error) {
+        if (!stopped && !(error instanceof java.io.EOFException)) {
+            log.accept("DIRECT session: " + error.getClass().getSimpleName());
+            diagnose(protocol, stage, target, error);
+        }
+    }
+    private void diagnose(String protocol, String stage, SocksWire.Target target, Exception error) {
+        if (!stopped && diagnostics != null && !(error instanceof java.io.EOFException)) {
+            diagnostics.directFailure(protocol, stage, target == null ? null : target.address,
+                    target == null ? 0 : target.port, error);
+        }
+    }
+
+    private void tcp(Socket client, DataInputStream in, DataOutputStream out, SocksWire.Target target) {
+        String phase = "open_socket";
         try (Socket remote = new Socket()) {
             sockets.add(remote);
             Future<?> receive = null;
@@ -110,34 +133,44 @@ public final class ProtectedSocksServer implements AutoCloseable {
                 // Android creates the socket's file descriptor on the first
                 // socket option call. The protector needs it before connect.
                 remote.setTcpNoDelay(true);
+                phase = "protect_or_bind";
                 protector.tcp(remote, target.address);
                 try { remote.connect(new InetSocketAddress(target.address, target.port), 10000); }
                 catch (IOException e) {
                     if (!stopped) log.accept("DIRECT TCP connect failed: " + e.getClass().getSimpleName());
+                    diagnose("TCP", "connect", target, e);
+                    phase = "socks_reply";
                     reply(out, 5, InetAddress.getByName("127.0.0.1"), 0);
                     return;
                 }
+                phase = "socks_reply";
                 client.setTcpNoDelay(true);
                 reply(out, 0, remote.getLocalAddress(), remote.getLocalPort());
                 receive = tasks.submit(() -> {
                     try { copy(remote.getInputStream(), out); }
-                    catch (IOException ignored) { }
+                    catch (IOException e) { diagnose("TCP", "remote_to_local", target, e); }
                     finally { try { client.shutdownOutput(); } catch (IOException ignored) { } }
                 });
+                phase = "local_to_remote";
                 copy(in, remote.getOutputStream()); remote.shutdownOutput(); receive.get();
             } finally {
                 sockets.remove(remote);
                 if (receive != null) receive.cancel(true);
             }
+        } catch (Exception error) {
+            sessionFailure("TCP", phase, target, error);
         }
     }
-    private void udp(DataInputStream control, DataOutputStream out) throws Exception {
+    private void udp(DataInputStream control, DataOutputStream out) {
+        String phase = "open_socket";
         try (DatagramSocket relay = new DatagramSocket(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
              DatagramSocket remote = new DatagramSocket()) {
             sockets.add(relay); sockets.add(remote);
             Future<?> send = null, receive = null;
             try {
+                phase = "protect_or_bind";
                 protector.udp(remote); relay.setSoTimeout(1000); remote.setSoTimeout(1000);
+                phase = "socks_reply";
                 reply(out, 0, InetAddress.getByName("127.0.0.1"), relay.getLocalPort());
                 final InetSocketAddress[] endpoint = {null};
                 Set<String> peers = Collections.synchronizedSet(new HashSet<>());
@@ -152,7 +185,10 @@ public final class ProtectedSocksServer implements AutoCloseable {
                         if (target.payload.length > 65507 || (peers.size() >= 512 && !peers.contains(target.key()))) continue;
                         peers.add(target.key()); remote.send(new DatagramPacket(target.payload, target.payload.length, target.address, target.port));
                     } catch (SocketTimeoutException ignored) { }
-                    catch (IOException e) { if (relay.isClosed() || remote.isClosed()) return; }
+                    catch (IOException e) {
+                        if (relay.isClosed() || remote.isClosed()) return;
+                        diagnose("UDP", "local_to_remote", null, e);
+                    }
                 });
                 receive = tasks.submit(() -> {
                     byte[] buffer = new byte[65535];
@@ -166,13 +202,19 @@ public final class ProtectedSocksServer implements AutoCloseable {
                         byte[] frame = SocksWire.datagram(packet.getAddress(), packet.getPort(), buffer, packet.getLength());
                         if (frame.length <= 65507) relay.send(new DatagramPacket(frame, frame.length, target));
                     } catch (SocketTimeoutException ignored) { }
-                    catch (IOException e) { if (relay.isClosed() || remote.isClosed()) return; }
+                    catch (IOException e) {
+                        if (relay.isClosed() || remote.isClosed()) return;
+                        diagnose("UDP", "remote_to_local", null, e);
+                    }
                 });
+                phase = "socks_control";
                 while (!stopped && control.read() >= 0) { /* TCP control lifetime owns the UDP association. */ }
             } finally {
                 sockets.remove(relay); sockets.remove(remote);
                 if (send != null) send.cancel(true); if (receive != null) receive.cancel(true);
             }
+        } catch (Exception error) {
+            sessionFailure("UDP", phase, null, error);
         }
     }
     @Override public void close() {

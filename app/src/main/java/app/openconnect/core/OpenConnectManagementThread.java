@@ -883,7 +883,7 @@ public class OpenConnectManagementThread implements Runnable, OpenVPNManagement 
 						ip.addr, mServerPolicy.ipv6 ? ip.netmask6.split("/")[0] : null, ip.DNS, state, this::log, fatal,
 						this::routeDiagnosticsEnabled);
 				else domainTunnel = new DomainTunnel(mOpenVPNService, pfd, mDomainRules, ip.netmask6 != null && ip.netmask6.contains("/"),
-						ip.DNS, state, this::log, fatal);
+						ip.DNS, state, this::log, fatal, this::routeDiagnosticsEnabled);
 				nativeFd = domainTunnel.detachNativeFd();
 			} catch (Exception e) {
 				try { pfd.close(); } catch (IOException ignored) { }

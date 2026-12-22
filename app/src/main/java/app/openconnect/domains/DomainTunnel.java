@@ -48,6 +48,7 @@ public final class DomainTunnel implements AutoCloseable {
     private final DomainEngine engine;
     private final ServerPolicy serverPolicy;
     private final ServerRouteEngine serverEngine;
+    private final RouteDiagnostics diagnostics;
     private final DirectTunnel directTunnel;
     private final DomainRules rules;
     private final VpnService service;
@@ -63,8 +64,9 @@ public final class DomainTunnel implements AutoCloseable {
     private int persistedCount;
 
     public DomainTunnel(VpnService service, ParcelFileDescriptor tun, DomainRules rules, boolean ipv6,
-                        List<String> dns, File stateFile, Consumer<String> log, Runnable fatal) throws Exception {
-        this(service, tun, rules, null, ipv6, null, null, dns, stateFile, log, fatal, null);
+                        List<String> dns, File stateFile, Consumer<String> log, Runnable fatal,
+                        BooleanSupplier diagnosticsEnabled) throws Exception {
+        this(service, tun, rules, null, ipv6, null, null, dns, stateFile, log, fatal, diagnosticsEnabled);
     }
     public DomainTunnel(VpnService service, ParcelFileDescriptor tun, ServerPolicy policy, String ipv4, String ipv6,
                         List<String> dns, File stateFile, Consumer<String> log, Runnable fatal,
@@ -77,7 +79,8 @@ public final class DomainTunnel implements AutoCloseable {
                          BooleanSupplier diagnosticsEnabled) throws Exception {
         this.tun = tun; this.log = log; this.fatal = fatal; this.rules = rules; this.service = service;
         this.serverPolicy = policy;
-        serverEngine = policy == null ? null : new ServerRouteEngine(policy, new RouteDiagnostics(diagnosticsEnabled, log));
+        diagnostics = new RouteDiagnostics(diagnosticsEnabled, log, SystemClock::elapsedRealtime);
+        serverEngine = policy == null ? null : new ServerRouteEngine(policy, diagnostics);
         state = policy == null ? new AtomicFile(stateFile) : null;
         List<String> saved = new ArrayList<>();
         if (state != null) try (BufferedReader reader = new BufferedReader(new InputStreamReader(state.openRead(), StandardCharsets.UTF_8))) {
@@ -111,7 +114,7 @@ public final class DomainTunnel implements AutoCloseable {
                             if (!serverEngine.incoming(packet, ServerPolicy.Action.DIRECT, SystemClock.elapsedRealtime())) return;
                             try { write(packet, false); }
                             catch (Exception e) { if (!stopped) { log.accept("DIRECT delivery failed"); fatal.run(); } }
-                        }, log, fatal);
+                        }, log, fatal, diagnostics);
             }
         } catch (Exception e) {
             routerSide.close(); if (nativeSide != null) nativeSide.close(); throw e;
@@ -211,7 +214,8 @@ public final class DomainTunnel implements AutoCloseable {
         try {
             if (query.length > 4096 || (query.length > 2 && (query[2] & 0x80) != 0)) throw new IOException("Invalid DNS query");
             DnsWire.Question question = DnsWire.question(query);
-            byte[] response = resolve(query, serverPolicy != null ? !serverPolicy.gatewayHost(question.name) : rules.includes(question.name));
+            boolean viaVpn = serverPolicy != null ? !serverPolicy.gatewayHost(question.name) : rules.includes(question.name);
+            byte[] response = resolve(query, question, viaVpn);
             if (serverEngine != null) response = serverEngine.dns(query, response, SystemClock.elapsedRealtime());
             else synchronized (engine) {
                 response = engine.dns(query, response);
@@ -251,36 +255,62 @@ public final class DomainTunnel implements AutoCloseable {
         return fallback;
     }
 
-    private byte[] resolve(byte[] query, boolean selected) throws IOException {
-        Network direct = selected ? null : uplink(service);
+    private byte[] resolve(byte[] query, DnsWire.Question question, boolean viaVpn) throws IOException {
+        long start = SystemClock.elapsedRealtime();
+        Network direct = null;
         List<InetAddress> servers = resolvers;
-        if (direct != null) {
-            ConnectivityManager manager = (ConnectivityManager)service.getSystemService(Context.CONNECTIVITY_SERVICE);
-            LinkProperties link = manager.getLinkProperties(direct);
-            if (link == null || link.getDnsServers().isEmpty()) throw new IOException("No DNS resolver on the underlying network");
-            servers = link.getDnsServers();
+        if (!viaVpn) {
+            try {
+                direct = uplink(service);
+                ConnectivityManager manager = (ConnectivityManager)service.getSystemService(Context.CONNECTIVITY_SERVICE);
+                LinkProperties link = manager.getLinkProperties(direct);
+                if (link == null || link.getDnsServers().isEmpty()) throw new IOException("No DNS resolver on the underlying network");
+                servers = link.getDnsServers();
+            } catch (IOException error) {
+                if (!stopped) diagnostics.dnsFailure(question, null, false, "UDP", "select_resolver",
+                        SystemClock.elapsedRealtime() - start, error);
+                throw error;
+            }
         }
         IOException last = new IOException("No upstream DNS response");
         for (InetAddress server : servers) {
             if (stopped) throw new IOException("VPN stopped");
+            start = SystemClock.elapsedRealtime();
+            String transport = "UDP";
+            String phase = "open_socket";
             try (DatagramSocket socket = new DatagramSocket()) {
                 dnsSockets.add(socket);
                 try {
                     if (direct != null) {
+                        phase = "protect_socket";
                         if (!service.protect(socket)) throw new IOException("Cannot protect direct DNS socket");
+                        phase = "bind_network";
                         direct.bindSocket(socket);
                     }
+                    phase = "connect";
                     socket.connect(server, 53); socket.setSoTimeout(2500);
+                    phase = "send";
                     socket.send(new DatagramPacket(query, query.length));
                     byte[] reply = new byte[65535];
                     DatagramPacket data = new DatagramPacket(reply, reply.length);
+                    phase = "receive";
                     socket.receive(data);
                     byte[] result = Arrays.copyOf(reply, data.getLength());
+                    phase = "validate_response";
                     if (result.length < 12 || Packets.u16(result, 0) != Packets.u16(query, 0)) throw new IOException("Invalid upstream DNS ID");
-                    if ((result[2] & 2) != 0) result = tcpResolve(query, server, direct);
+                    if ((result[2] & 2) != 0) {
+                        transport = "TCP";
+                        phase = "fallback";
+                        start = SystemClock.elapsedRealtime();
+                        result = tcpResolve(query, server, direct);
+                    }
                     return result;
                 } finally { dnsSockets.remove(socket); }
-            } catch (IOException e) { last = e; }
+            } catch (IOException e) {
+                if (!stopped) diagnostics.dnsFailure(question, server, viaVpn, transport, phase,
+                        SystemClock.elapsedRealtime() - start, e);
+                last = e;
+            }
         }
         throw last;
     }
